@@ -1,0 +1,2 @@
+Edit this file, run a backup, edit it again, run another backup --
+then use `streamborg mount` + `borg diff` to see per-generation changes.

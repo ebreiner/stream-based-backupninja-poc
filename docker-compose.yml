@@ -1,0 +1,85 @@
+services:
+  minio:
+    image: minio/minio:latest
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: poc-admin
+      MINIO_ROOT_PASSWORD: poc-secret-key
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  mariadb:
+    image: mariadb:10.11
+    environment:
+      MARIADB_ROOT_PASSWORD: poc-root-pw
+      MARIADB_DATABASE: pocdb
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./scripts/demo-seed.sql:/docker-entrypoint-initdb.d/demo-seed.sql:ro
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  # Not a long-running service: this is invoked on demand, e.g.
+  #   docker compose run --rm streamborg bootstrap
+  #   docker compose run --rm streamborg run
+  #   docker compose run --rm streamborg mount
+  #   docker compose run --rm streamborg umount
+  # mirroring how it's meant to be invoked in real deployments (cron/systemd
+  # calling `streamborg run` on a schedule), not as a daemon.
+  streamborg:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    depends_on:
+      minio:
+        condition: service_healthy
+      mariadb:
+        condition: service_healthy
+    volumes:
+      # mariadb-backup needs local filesystem access to the datadir no
+      # matter what -- it reads InnoDB files directly, it's not a purely
+      # wire-protocol backup. Read-only: this tool never writes here.
+      - mysql_data:/var/lib/mysql:ro
+      # Demo "rest of the filesystem" content for the _files archive.
+      - ./demo/app-config:/opt/app-config:ro
+      # Local working state: the ephemeral juicefs mount, and the
+      # persistent (but wipeable) borg cache/config dirs.
+      - streamborg_state:/var/lib/streamborg
+    cap_add:
+      - SYS_ADMIN
+    devices:
+      - /dev/fuse
+    security_opt:
+      - apparmor:unconfined
+    environment:
+      STREAMBORG_S3_ENDPOINT: minio:9000
+      STREAMBORG_S3_USE_SSL: "false"
+      STREAMBORG_S3_ACCESS_KEY: poc-admin
+      STREAMBORG_S3_SECRET_KEY: poc-secret-key
+      STREAMBORG_META_BUCKET: borgpoc
+      STREAMBORG_META_KEY: juicefs-meta/meta
+      STREAMBORG_JUICEFS_VOLUME_NAME: borgpoc-vol
+      STREAMBORG_JUICEFS_DATA_BUCKET: borgpoc
+      STREAMBORG_BORG_REPO_SUBPATH: borgrepo
+      STREAMBORG_BORG_PASSPHRASE: poc-borg-passphrase
+      STREAMBORG_MARIADB_USER: root
+      STREAMBORG_MARIADB_PASSWORD: poc-root-pw
+      STREAMBORG_MARIADB_HOST: mariadb
+      STREAMBORG_MARIADB_PORT: "3306"
+      STREAMBORG_FILES_PATHS: /opt/app-config
+
+volumes:
+  minio_data:
+  mysql_data:
+  streamborg_state:
